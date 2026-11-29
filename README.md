@@ -7,6 +7,17 @@ version, the game that was open kept running.
 **Status: beta.** It worked on one console, with one game, on the first try. Reports from other consoles and
 firmwares are very welcome (see "Report a result").
 
+## Download
+
+**[⬇ Download ps5-wake-fix.elf](https://github.com/Adon1s/ps5-wake-fix/releases/latest/download/ps5-wake-fix.elf)**
+(the payload; this is the one you need)
+
+[Download ps5-wake-fix-selftest.elf](https://github.com/Adon1s/ps5-wake-fix/releases/latest/download/ps5-wake-fix-selftest.elf)
+(optional: a quick check on a healthy console, see "Self-test")
+
+The links always give the newest version. Release notes, checksums and older versions are on the
+[releases page](https://github.com/Adon1s/ps5-wake-fix/releases). Then see "How to use it" below.
+
 ## The problem it fixes
 
 - You leave a game open and the console goes to rest mode, by itself or because you chose it.
