@@ -21,6 +21,12 @@
  *                     suspended (SceCdlgApp not counted) and the program exits with 0
  *   KILL_SWITCH=1     /data/ps5-wake-fix.disable exists
  *   SECOND=1          another guard (a process called ps5-wake-guard) is already running
+ *   SLEEP_AT=s        a REAL sleep, as on builds that really sleep (test6/6a): the services, SceShellUI and the
+ *                     game are suspended at this second; 0.5 s later the console sleeps for SLEEP_FOR seconds
+ *                     (default 60; the payload is frozen, both clocks jump); after the wake everything stays
+ *                     suspended HOLD_AFTER more seconds (default 30: kstuff test6a holds the apps while it
+ *                     checks its patch), then the system resumes it all
+ *   MONO_SKIPS_SLEEP=1 the monotonic clock does not count the sleep (only the wall clock does)
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #include <errno.h>
 #include <signal.h>
@@ -57,6 +63,8 @@ static long g_login_at = -1; /* when a user is (or will be) signed in; -1 = nobo
 static long g_fault_at[MAX_FAULTS], g_blip_at = -1, g_blip_ms, g_run_for = -1;
 static int g_faults, g_fault_done, g_blip_state; /* g_blip_state: 0 waiting, 1 suspended, 2 over */
 static int g_svc[16], g_nsvc;                     /* the 16 services a fault suspends */
+static long g_sleep_at = -1, g_sleep_for, g_hold_after, g_woke_at = -1, g_slept_ms;
+static int g_sleep_state; /* 0 waiting, 1 suspended before the sleep, 2 woke and held, 3 resumed */
 
 static int flag(const char *name) {
     const char *v = getenv(name);
@@ -132,6 +140,9 @@ __attribute__((constructor)) static void setup(void) {
     g_blip_at = num("BLIP_AT", -1) * 1000;
     g_blip_ms = num("BLIP_MS", 1000);
     g_run_for = num("RUN_FOR", -1) * 1000;
+    g_sleep_at = num("SLEEP_AT", -1) * 1000;
+    g_sleep_for = num("SLEEP_FOR", 60) * 1000;
+    g_hold_after = num("HOLD_AFTER", 30) * 1000;
 }
 
 /* Suspend (by the kernel) what a sleep suspends: the services, the home screen app and the game. */
@@ -213,6 +224,20 @@ static void tick(void) {
             }
         note("the normal wake resumed them all");
     }
+    if (g_sleep_at >= 0 && g_sleep_state == 0 && g_ms >= g_sleep_at) {
+        g_sleep_state = 1;
+        suspend_all(16);
+        note("rest begins (a build that really sleeps): services, SceShellUI and the game suspended");
+    }
+    if (g_sleep_state == 2 && g_ms >= g_woke_at + g_hold_after) {
+        g_sleep_state = 3;
+        for (int i = 0; i < g_n; i++)
+            if (g_p[i].alive && g_p[i].state == STOP && g_p[i].by_kernel && strcmp(g_p[i].name, "SceCdlgApp") != 0) {
+                g_p[i].state = SLEEP;
+                g_p[i].by_kernel = 0;
+            }
+        note("the system resumes everything after its hold (%ld s after the wake)", g_hold_after / 1000);
+    }
     if (g_run_for >= 0 && g_ms >= g_run_for) {
         note("test time is up: %d suspended (SceCdlgApp not counted)", stopped_count());
         fflush(stdout);
@@ -222,14 +247,26 @@ static void tick(void) {
 
 int usleep(useconds_t us) {
     g_ms += us / 1000;
+    if (g_sleep_state == 1 && g_ms >= g_sleep_at + 500) { /* the payload is frozen through the sleep */
+        g_ms += g_sleep_for;
+        g_slept_ms += g_sleep_for;
+        g_woke_at = g_ms;
+        g_sleep_state = 2;
+        note("woke after a real sleep of %ld s; the apps stay suspended for now", g_sleep_for / 1000);
+    }
     tick();
     return 0;
 }
 
 int clock_gettime(clockid_t id, struct timespec *ts) {
-    (void) id;
-    ts->tv_sec = 1000 + g_ms / 1000; /* not zero at the start, as on a console that has been up a while */
-    ts->tv_nsec = g_ms % 1000 * 1000000;
+    long ms = g_ms;
+    if (id == CLOCK_REALTIME) {
+        ts->tv_sec = 1795960000 + ms / 1000;
+    } else {
+        if (flag("MONO_SKIPS_SLEEP")) ms -= g_slept_ms;
+        ts->tv_sec = 1000 + ms / 1000; /* not zero at the start, as on a console that has been up a while */
+    }
+    ts->tv_nsec = ms % 1000 * 1000000;
     return 0;
 }
 

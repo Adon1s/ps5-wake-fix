@@ -7,6 +7,12 @@ running.
 New in 0.4: **the guard**, a version that stays loaded and does the repair by itself, about 20 seconds after the
 black screen appears. Nothing to do by hand.
 
+> **Update the guard to 0.4.1 if you use kstuff test6, test6a or any build that really sleeps.** Guard 0.4.0 can
+> mistake a healthy wake on those builds for the fault: they keep the apps paused for 20 seconds or more after the
+> wake while kstuff checks its patch. 0.4.0 then "repaired" a wake that needed nothing, the home screen app kept
+> crashing, and the console restarted itself (the game was lost; the jailbreak too). 0.4.1 notices that the
+> console really slept and leaves that wake to the system. The one-shot `ps5-wake-fix.elf` is not affected.
+
 **Status: beta.** Tested on one console (see "Tested on"). Reports from other consoles and firmwares are very
 welcome (see "Report a result").
 
@@ -90,7 +96,11 @@ Limits, so that it can never loop:
 - after 3 repairs within 30 minutes it stops (`ps5-wake-guard paused`); load it again to restart it;
 - if the file `/data/ps5-wake-fix.disable` exists, it only logs and repairs nothing (a kill switch you can set
   over FTP);
-- only one guard runs at a time: it names itself `ps5-wake-guard` and a second copy ends at once.
+- only one guard runs at a time: it names itself `ps5-wake-guard` and a second copy ends at once;
+- **after a real sleep it stands down** (0.4.1): when two of its looks are 10 seconds or more apart, the console
+  really slept, which the black-screen fault never does. The guard then leaves the wake to the system and watches
+  again once everything is running. If things are still paused 5 minutes after a real sleep, it says so in the log
+  and a notification, and still repairs nothing: run `ps5-wake-fix.elf` by hand in that case.
 
 It uses about 4 MB of memory and one process list every 2 seconds.
 
@@ -149,6 +159,7 @@ waits up to 90 seconds. This case has not been tested (the same holds for the gu
 | One-shot (0.3) | Four real faults (one with GTA open, three without a game): console back each time; the open game kept running |
 | Guard (0.4) | Two real faults with GTA in a mission, one loaded by hand and one from autoload: repaired by itself 20 seconds after the wake, signed in, game back in its mission about 30 seconds after the wake |
 | Dry run (0.4) | One real fault: `would repair now` after 20 seconds; then 21 minutes of normal play (pause menu, home screen and back, closing and starting the game): no false trigger |
+| Guard 0.4.0 on test6a | **Wrong repair**: a real sleep, then kstuff held the apps paused for its patch check; the guard took that for the fault, and the console restarted itself. Fixed in 0.4.1 (PC tests; console test pending) |
 
 Not tested: other firmwares, other kstuff builds, other games, consoles without automatic sign-in, rest mode
 started by the power-saving timer, and the guard's 5-minute and 30-minute limits on a real console (they are
@@ -193,11 +204,13 @@ prospero-clang -Wall -Werror -O2 -DGUARD -DDRY_RUN -o ps5-wake-guard-dryrun.elf 
 
 The one-shot and self-test builds are unchanged from 0.3: the 0.4 source builds them byte for byte.
 
-`sh test/run.sh` builds the payload against a pretend console on a PC (any C compiler) and runs 23 scenarios. For
+`sh test/run.sh` builds the payload against a pretend console on a PC (any C compiler) and runs 30 scenarios. For
 the one-shot payload: a game that survives, one that crashes, one that closes with the home screen app, nobody
 signing in, a refused kill, and more. For the guard, on a pretend clock: a normal rest and a slow wake (no
 repair), too few services suspended (no repair), the real fault (one repair), the fault coming back (the 5-minute
-limit), 4 faults in 20 minutes (paused after 3), the kill switch, a second copy, and the dry run. It tests the
+limit), 4 faults in 20 minutes (paused after 3), the kill switch, a second copy, the dry run, and real sleeps with a
+long hold after the wake (no repair), a hold that never ends (no repair, a note after 5 minutes), and a real
+fault after a real sleep (one repair). It tests the
 payload's own steps, not the real console.
 
 ## License

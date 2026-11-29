@@ -36,6 +36,12 @@
  *                      to restart it). With /data/ps5-wake-fix.disable present it only logs. It names itself
  *                      ps5-wake-guard and ends at once when a process with that name already runs. Its log is
  *                      /data/ps5-wake-guard.log. The one-shot and self-test builds stay version 0.3, unchanged.
+ *                      0.4.1: when two looks are 10 s or more apart, the console really slept (the guard was
+ *                      frozen with everything else). That is not the fault the guard is for: on builds that
+ *                      really sleep, the system (and kstuff test6/6a, which holds every app while it checks its
+ *                      patch, 20 s and more) resumes things itself. The guard then stands down until the
+ *                      suspended state has cleared, and repairs nothing for that wake. 0.4.0 "repaired" such a
+ *                      wake on test6a and the home screen app crashed 10 times; the console restarted itself.
  *   -DGUARD -DDRY_RUN  the same watch, but it only logs "would repair now" with the list of suspended processes.
  *
  * What the console showed: sceKernelResumeProcess lifts the system's suspension; it answers 0x80020010 for a
@@ -80,7 +86,7 @@
 
 #ifdef GUARD
 #include <sys/syscall.h>
-#define VERSION "0.4"
+#define VERSION "0.4.1"
 #define LOG_FILE "/data/ps5-wake-guard.log"
 #define TAG "[wake-guard] "
 #else
@@ -553,6 +559,8 @@ static int resuspend_dialog(void) {
 #define PAUSE_AFTER 3
 #define PAUSE_WINDOW_S 1800
 #define KILL_SWITCH "/data/ps5-wake-fix.disable"
+#define SLEEP_GAP_S 10    /* two looks this far apart: the console really slept */
+#define STUCK_NOTE_S 300  /* after a real sleep, say so once if things are still suspended this long after */
 #ifdef DRY_RUN
 #define MODE " DRY_RUN"
 #else
@@ -564,6 +572,13 @@ static int resuspend_dialog(void) {
 static long clock_s(void) {
     struct timespec ts;
     if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) return (long) ts.tv_sec;
+    return (long) time(NULL);
+}
+
+/* Wall-clock seconds. With clock_s, it tells a real sleep apart: whichever clock moves through the sleep. */
+static long wall_s(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_REALTIME, &ts) == 0) return (long) ts.tv_sec;
     return (long) time(NULL);
 }
 
@@ -617,14 +632,45 @@ static int guard(void) {
     notify("ps5-wake-guard " VERSION MODE ": watching");
 
     long start = clock_s(), last_act = 0, times[PAUSE_AFTER] = {0};
-    int acted = 0, repairs = 0, streak = 0, said_wait = 0, said_error = 0;
+    long before_mono = clock_s(), before_wall = wall_s(), slept_at = 0;
+    int acted = 0, repairs = 0, streak = 0, said_wait = 0, said_error = 0, after_sleep = 0, said_stuck = 0;
     for (;;) {
+        /* A real sleep: the last wait took far longer than POLL_MS on either clock. */
+        long gap = clock_s() - before_mono, wall_gap = wall_s() - before_wall;
+        if (wall_gap > gap) gap = wall_gap;
+        if (gap >= SLEEP_GAP_S) {
+            say("the console really slept (about %ld s between two looks); standing down until everything is "
+                "running again: after a real sleep the system resumes the apps itself",
+                gap);
+            after_sleep = 1;
+            slept_at = clock_s();
+            said_stuck = 0;
+            streak = 0;
+            said_wait = 0;
+        }
+
         int home, services;
         int f = fault_now(0, &home, &services);
         if (f < 0) {
             if (!said_error) say("cannot list processes (errno %d); still watching", errno);
             said_error = 1;
             f = 0;
+        }
+        if (after_sleep) {
+            if (!f) {
+                say("after the real sleep the system has resumed the apps; watching again");
+                after_sleep = 0;
+            } else if (!said_stuck && clock_s() - slept_at >= STUCK_NOTE_S) {
+                say("%s and %d services are still suspended %d min after a real sleep; the guard does not repair "
+                    "a wake from a real sleep. If the screen is black, run ps5-wake-fix.elf by hand",
+                    HOME_APP, services, STUCK_NOTE_S / 60);
+                notify("ps5-wake-guard: still suspended after a real sleep; not repairing");
+                said_stuck = 1;
+            }
+            before_mono = clock_s();
+            before_wall = wall_s();
+            usleep(POLL_MS * 1000);
+            continue;
         }
         if (!f) {
             if (streak >= 3)
@@ -690,6 +736,8 @@ static int guard(void) {
                 }
             }
         }
+        before_mono = clock_s(); /* measured from here, so a repair's own 70 s never looks like a sleep */
+        before_wall = wall_s();
         usleep(POLL_MS * 1000);
     }
 }

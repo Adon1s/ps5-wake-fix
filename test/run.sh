@@ -81,5 +81,13 @@ expect guard-second-instance "$G SECOND=1 RUN_FOR=60"                  guard 1 "
 expect dryrun-fault          "$G FAULT_AT=30 RUN_FOR=200"              dryrun 0 "guard] would repair now=1" "repairing now=0" "suspended: eboot.bin=1" "$up18"
 expect dryrun-normal-rest    "$G BLIP_AT=30 RUN_FOR=120"               dryrun 0 "guard] would repair now=0" "$up0"
 expect dryrun-fault-stays    "$G FAULT_AT=10 RUN_FOR=700"              dryrun 0 "guard] would repair now=3" "would pause now=1" "$up18"
+# 0.4.1: a build that really sleeps (test6/6a), whose wake keeps the apps suspended for a while. No repair.
+expect guard-real-sleep      "$G SLEEP_AT=30 SLEEP_FOR=60 HOLD_AFTER=30 RUN_FOR=300" guard 0 "repairing now=0" "really slept (about 62 s between two looks=1" "watching again=1" "$up0"
+expect guard-real-sleep-mono "$G SLEEP_AT=30 SLEEP_FOR=60 HOLD_AFTER=30 RUN_FOR=300 MONO_SKIPS_SLEEP=1" guard 0 "repairing now=0" "really slept=1" "$up0"
+expect guard-real-sleep-long-hold "$G SLEEP_AT=30 SLEEP_FOR=600 HOLD_AFTER=90 RUN_FOR=900" guard 0 "repairing now=0" "really slept=1" "watching again=1" "$up0"
+expect guard-real-sleep-stuck "$G SLEEP_AT=30 SLEEP_FOR=60 HOLD_AFTER=100000 RUN_FOR=500" guard 0 "repairing now=0" "still suspended 5 min after a real sleep=1" "$up18"
+expect guard-sleep-then-fault "$G SLEEP_AT=30 SLEEP_FOR=60 HOLD_AFTER=30 FAULT_AT=300 RUN_FOR=600" guard 0 "repairing now=1" "really slept=1" "$up0"
+expect guard-repair-not-sleep "$G FAULT_AT=30 RUN_FOR=300"              guard 0 "repairing now=1" "really slept=0" "$up0"
+expect dryrun-real-sleep     "$G SLEEP_AT=30 SLEEP_FOR=60 HOLD_AFTER=30 RUN_FOR=300" dryrun 0 "guard] would repair now=0" "really slept=1" "$up0"
 echo "logs: $out"
 [ "$fails" = 0 ]
