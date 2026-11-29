@@ -7,11 +7,24 @@ running.
 New in 0.4: **the guard**, a version that stays loaded and does the repair by itself, about 20 seconds after the
 black screen appears. Nothing to do by hand.
 
-> **Update the guard to 0.4.1 if you use kstuff test6, test6a or any build that really sleeps.** Guard 0.4.0 can
-> mistake a healthy wake on those builds for the fault: they keep the apps paused for 20 seconds or more after the
-> wake while kstuff checks its patch. 0.4.0 then "repaired" a wake that needed nothing, the home screen app kept
-> crashing, and the console restarted itself (the game was lost; the jailbreak too). 0.4.1 notices that the
-> console really slept and leaves that wake to the system. The one-shot `ps5-wake-fix.elf` is not affected.
+## Do you need this?
+
+**Only if your console wakes from rest mode to a black screen** that stays black (see "The problem it fixes").
+We know this happens with the **kstuff 1.15 "mrk" build** (`kstuff-1.15-12.60-dr-stable-mod-by-mrk.elf`).
+
+- **If rest mode works on your setup, don't install anything from here.** The payloads can only help with that
+  one fault; on a console that wakes normally they add nothing, and the guard adds a small risk (below).
+- **Not sure?** Put the console in rest mode once without these payloads and wake it. Give it 2 minutes: some
+  kstuff builds keep the screen black for 20 to 30 seconds after a normal wake while they check their patch. If
+  the home screen comes back by itself, you don't need this.
+- **Newer kstuff builds that really sleep** (in our tests: drakmor's 1.15 test6 and test6a, and kstuff-lite
+  v1.11) did not have this fault. Don't run the guard with them.
+
+> **If you installed guard 0.4.0, replace it with 0.4.1, or remove it if rest mode works for you.** 0.4.0 could
+> mistake a normal wake on kstuff test6/test6a for the fault (those builds keep the apps paused for 20 seconds or
+> more after the wake). It then "repaired" a wake that needed nothing, the home screen app kept crashing, and the
+> console restarted itself (the game was lost, and the jailbreak too). 0.4.1 notices that the console really slept
+> and leaves that wake alone, but the safest choice on those builds is not to run the guard at all.
 
 **Status: beta.** Tested on one console (see "Tested on"). Reports from other consoles and firmwares are very
 welcome (see "Report a result").
@@ -19,10 +32,11 @@ welcome (see "Report a result").
 ## Download
 
 **[⬇ Download ps5-wake-guard.elf](https://github.com/Adon1s/ps5-wake-fix/releases/latest/download/ps5-wake-guard.elf)**
-(the guard: load it once after the jailbreak, or put it in your autoload list; it repairs by itself)
+(the guard, for consoles that have the black-screen fault: load it once after the jailbreak, or put it in your
+autoload list; it repairs by itself)
 
 **[⬇ Download ps5-wake-fix.elf](https://github.com/Adon1s/ps5-wake-fix/releases/latest/download/ps5-wake-fix.elf)**
-(the one-shot repair: run it by hand when the screen is black)
+(the one-shot repair: run it by hand when the screen is still black 2 minutes after a wake)
 
 Optional:
 [ps5-wake-guard-dryrun.elf](https://github.com/Adon1s/ps5-wake-fix/releases/latest/download/ps5-wake-guard-dryrun.elf)
@@ -70,7 +84,8 @@ on the way into rest.)
 | 3 | The game, last. In our tests the system resumed it by itself a few seconds after a user was signed in. If it is still suspended, the payload resumes it. Then it watches the game for 60 seconds. |
 
 The repair itself takes about 10 seconds, plus the 60-second watch. It kills nothing except the hung home screen
-app, and when nothing is suspended it does nothing at all, so it is safe to run on a healthy console.
+app, and when nothing is suspended it does nothing at all. The one thing it must not do is run in the middle of a
+normal wake, while the system is still resuming (see the 2-minute rule under "How to use the one-shot repair").
 
 **Why the order matters:** an earlier version resumed everything at once. The picture came back, but nobody was
 signed in, and the game crashed 28 seconds later. Bringing the home screen and the sign-in back first is what let
@@ -104,7 +119,8 @@ Limits, so that it can never loop:
 
 It uses about 4 MB of memory and one process list every 2 seconds.
 
-**How to use it:** load `ps5-wake-guard.elf` once after each jailbreak, after kstuff. With Payload Manager's
+**How to use it** (only if your console has the fault, see "Do you need this?"): load `ps5-wake-guard.elf` once
+after each jailbreak, after kstuff. With Payload Manager's
 autoload, put it in the list after kstuff and its pause, for example
 `kstuff, !15000, ps5-wake-guard, ...`. That's all: after a rest the home screen comes back by itself, about 30
 seconds later, with your game where you left it.
@@ -124,7 +140,9 @@ only one of the two can run.
 
 **Store it before you need it.** Put `ps5-wake-fix.elf` in your payload loader now, while the console works.
 
-**When the screen is black after rest mode**, use a phone or PC on the same network:
+**When the screen is still black 2 minutes after the console woke from rest mode**, use a phone or PC on the
+same network. Don't run it sooner: some kstuff builds keep everything paused for 20 to 30 seconds after a normal
+wake, and the repair would then interfere with the system's own resume.
 
 - **Payload Manager:** open its web page (`http://<console address>:8084`) and run `ps5-wake-fix.elf`.
 - **Any other ELF loader:** send `ps5-wake-fix.elf` to it the way you normally do (for example, port 9021).
