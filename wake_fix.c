@@ -29,6 +29,14 @@
  *                      in. It does not touch the home screen app.
  *   -DRESUSPEND_CDLG   one-off repair: puts a running SceCdlgApp back to suspended. Version 0.1's self-test
  *                      resumed it by mistake.
+ *   -DGUARD            version 0.4, the guard: stays resident and runs the fix above by itself when the fault
+ *                      is there. Every 2 s it looks at the processes; when SceShellUI and at least 8 services
+ *                      (NPXS...) have been suspended for 20 s in a row (11 looks), it repairs. At most one repair
+ *                      per 5 minutes; after 3 repairs within 30 minutes it stops ("guard paused": load it again
+ *                      to restart it). With /data/ps5-wake-fix.disable present it only logs. It names itself
+ *                      ps5-wake-guard and ends at once when a process with that name already runs. Its log is
+ *                      /data/ps5-wake-guard.log. The one-shot and self-test builds stay version 0.3, unchanged.
+ *   -DGUARD -DDRY_RUN  the same watch, but it only logs "would repair now" with the list of suspended processes.
  *
  * What the console showed: sceKernelResumeProcess lifts the system's suspension; it answers 0x80020010 for a
  * SIGSTOP, which SIGCONT lifts; sceLncUtilResumeApp does nothing for services; for a hung game it starts the
@@ -36,6 +44,7 @@
  * info on 12.40; a new home screen app signs the user in about 4 to 5 seconds after it starts.
  *
  * Build: prospero-clang -Wall -Werror -O2 -o ps5-wake-fix.elf wake_fix.c -lSceSystemService -lSceUserService
+ *        the guard: add -DGUARD (ps5-wake-guard.elf), or -DGUARD -DDRY_RUN (ps5-wake-guard-dryrun.elf)
  *
  * This program is free software: you can redistribute it and/or modify it under the terms of the GNU General
  * Public License as published by the Free Software Foundation, either version 3 of the License, or (at your
@@ -62,8 +71,23 @@
 #include <ps5/kernel.h>
 #include <ps5/klog.h>
 
+#if defined(GUARD) && (defined(SELFTEST) || defined(RESUSPEND_CDLG))
+#error "GUARD is its own build: not with SELFTEST or RESUSPEND_CDLG"
+#endif
+#if defined(DRY_RUN) && !defined(GUARD)
+#error "DRY_RUN goes with GUARD"
+#endif
+
+#ifdef GUARD
+#include <sys/syscall.h>
+#define VERSION "0.4"
+#define LOG_FILE "/data/ps5-wake-guard.log"
+#define TAG "[wake-guard] "
+#else
 #define VERSION "0.3"
 #define LOG_FILE "/data/ps5-wake-fix.log"
+#define TAG "[wake-fix] "
+#endif
 #define MAX_PROCS 512
 #define STATE_STOP 4 /* SSTOP in <sys/proc.h> */
 #define STATE_ZOMBIE 5
@@ -104,7 +128,7 @@ static int (*g_suspend_process)(pid_t pid);
 
 static void say(const char *fmt, ...) {
     char line[512];
-    int n = snprintf(line, sizeof line, "[wake-fix] ");
+    int n = snprintf(line, sizeof line, TAG);
     va_list ap;
     va_start(ap, fmt);
     n += vsnprintf(line + n, sizeof line - (size_t) n - 2, fmt, ap);
@@ -520,6 +544,157 @@ static int resuspend_dialog(void) {
 }
 #endif
 
+#ifdef GUARD
+#define GUARD_NAME "ps5-wake-guard" /* the process name it gives itself, for the single-instance check */
+#define POLL_MS 2000
+#define DEBOUNCE_LOOKS 11 /* 11 looks 2 s apart: the fault seen for 20 s in a row */
+#define MIN_SERVICES 8    /* the real fault had 16 */
+#define COOLDOWN_S 300
+#define PAUSE_AFTER 3
+#define PAUSE_WINDOW_S 1800
+#define KILL_SWITCH "/data/ps5-wake-fix.disable"
+#ifdef DRY_RUN
+#define MODE " DRY_RUN"
+#else
+#define MODE ""
+#endif
+
+/* Seconds on a clock that only moves forward. Only the cooldown and the pause use it; the 20 s debounce
+ * counts looks instead, so a clock that jumps over a real sleep cannot shorten it. */
+static long clock_s(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) return (long) ts.tv_sec;
+    return (long) time(NULL);
+}
+
+/* One look at the console. Returns 1 in the fault (SceShellUI and at least MIN_SERVICES services suspended),
+ * 0 when not, -1 when the processes cannot be listed. With print, it logs every suspended process. */
+static int fault_now(int print, int *home, int *services) {
+    static proc_row rows[MAX_PROCS];
+    int n = snapshot(rows, MAX_PROCS);
+    *home = *services = 0;
+    if (n < 0) return -1;
+    for (int i = 0; i < n; i++) {
+        if (rows[i].state != STATE_STOP) continue;
+        if (strcmp(rows[i].name, HOME_APP) == 0) (*home)++;
+        else if (rank(&rows[i]) == 0) (*services)++;
+        if (print)
+            say("  suspended: %-22s pid %-4d app 0x%08x %s", rows[i].name, (int) rows[i].pid, rows[i].app_id,
+                rows[i].title);
+    }
+    return *home > 0 && *services >= MIN_SERVICES;
+}
+
+/* Another running guard (the real one or the dry run: both use GUARD_NAME), or 0. */
+static pid_t other_guard(void) {
+    static proc_row rows[MAX_PROCS];
+    int n = snapshot(rows, MAX_PROCS);
+    pid_t me = getpid();
+    for (int i = 0; i < n; i++)
+        if (rows[i].pid != me && rows[i].state != STATE_ZOMBIE && strcmp(rows[i].name, GUARD_NAME) == 0)
+            return rows[i].pid;
+    return 0;
+}
+
+/* Runs until paused (returns 2) or until it finds another guard (returns 1). */
+static int guard(void) {
+    pid_t other = other_guard();
+    if (other > 0) {
+        say("another guard is already running (pid %d); this one ends", (int) other);
+        return 1;
+    }
+    int rc = (int) syscall(SYS_thr_set_name, (long) -1, GUARD_NAME);
+    say("process name %s (thr_set_name -> %d)", GUARD_NAME, rc);
+    say("watching every %d s: acts when %s and at least %d services stay suspended for %d s; at most one "
+        "repair per %d min; paused after %d repairs within %d min",
+        POLL_MS / 1000, HOME_APP, MIN_SERVICES, (DEBOUNCE_LOOKS - 1) * POLL_MS / 1000, COOLDOWN_S / 60,
+        PAUSE_AFTER, PAUSE_WINDOW_S / 60);
+#ifdef DRY_RUN
+    (void) fix; /* the dry run never repairs */
+    say("dry run: it only logs what it would do");
+#endif
+    if (access(KILL_SWITCH, F_OK) == 0) say("%s is there: the guard only logs while it stays", KILL_SWITCH);
+    notify("ps5-wake-guard " VERSION MODE ": watching");
+
+    long start = clock_s(), last_act = 0, times[PAUSE_AFTER] = {0};
+    int acted = 0, repairs = 0, streak = 0, said_wait = 0, said_error = 0;
+    for (;;) {
+        int home, services;
+        int f = fault_now(0, &home, &services);
+        if (f < 0) {
+            if (!said_error) say("cannot list processes (errno %d); still watching", errno);
+            said_error = 1;
+            f = 0;
+        }
+        if (!f) {
+            if (streak >= 3)
+                say("the suspended state cleared by itself after about %d s", (streak - 1) * POLL_MS / 1000);
+            streak = 0;
+            said_wait = 0;
+        } else {
+            streak++;
+        }
+
+        if (streak >= DEBOUNCE_LOOKS) {
+            long now = clock_s();
+            int seen = (streak - 1) * POLL_MS / 1000;
+            if (acted && now - last_act < COOLDOWN_S) {
+                if (!said_wait)
+                    say("the fault is there again (%s and %d services suspended for %d s); waiting for the "
+                        "cooldown, %ld s left",
+                        HOME_APP, services, seen, COOLDOWN_S - (now - last_act));
+                said_wait = 1;
+            } else {
+                acted = 1;
+                last_act = now;
+                said_wait = 0;
+                say("fault at guard time %ld s: %s and %d services suspended for %d s", now - start, HOME_APP,
+                    services, seen);
+                if (access(KILL_SWITCH, F_OK) == 0) {
+                    say("kill switch is on (%s): not repairing", KILL_SWITCH);
+                    fault_now(1, &home, &services);
+                    notify("ps5-wake-guard: black screen fault found; kill switch on, not repairing");
+                } else {
+#ifdef DRY_RUN
+                    say("would repair now (dry run)");
+                    fault_now(1, &home, &services);
+                    notify("ps5-wake-guard dry run: would repair now");
+#else
+                    say("repairing now (repair %d)", repairs + 1);
+                    notify("ps5-wake-guard: black screen after rest found; repairing");
+                    outcome o = fix();
+                    const char *hs = o.home == 1 ? "replaced" : o.home == 2 ? "resumed, not replaced" :
+                                     o.home == 0 ? "was not suspended" : "NOT brought back";
+                    const char *gs = !o.game ? "none resumed" : o.game < 0 ? "closed when the home screen was replaced" :
+                                     o.game_alive ? "still running after the watch" : "did NOT survive the watch";
+                    say("repair %d done: %d were suspended, %d still are; home screen app: %s; game: %s", repairs + 1,
+                        o.found, o.left, hs, gs);
+                    notify("ps5-wake-guard " VERSION ": %d of %d brought back. Home screen: %s. Game: %s.",
+                           o.found - o.left, o.found, hs, gs);
+                    streak = 0;
+#endif
+                    /* The pause: PAUSE_AFTER repairs (or, in the dry run, would-be repairs) within the window. */
+                    times[repairs % PAUSE_AFTER] = now;
+                    repairs++;
+                    if (repairs >= PAUSE_AFTER && now - times[repairs % PAUSE_AFTER] < PAUSE_WINDOW_S) {
+#ifdef DRY_RUN
+                        say("(dry run) the real guard would pause now: %d repairs within %d min; still watching",
+                            PAUSE_AFTER, PAUSE_WINDOW_S / 60);
+#else
+                        say("guard paused: %d repairs within %d min; it ends now (load it again to restart it)",
+                            PAUSE_AFTER, PAUSE_WINDOW_S / 60);
+                        notify("ps5-wake-guard paused after %d repairs in %d min", PAUSE_AFTER, PAUSE_WINDOW_S / 60);
+                        return 2;
+#endif
+                    }
+                }
+            }
+        }
+        usleep(POLL_MS * 1000);
+    }
+}
+#endif
+
 static void *lookup(const char *symbol) {
     /* libkernel is module 0x2001 in most processes and 0x1 in a few; nothing is loaded for this lookup. */
     static const uint32_t handles[] = {0x2001, 0x1};
@@ -534,6 +709,18 @@ static void *lookup(const char *symbol) {
     return NULL;
 }
 
+#ifdef GUARD
+int main(void) {
+    g_file = open(LOG_FILE, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    say("ps5-wake-guard " VERSION MODE " start, console time %ld", (long) time(NULL));
+    g_resume_process = (int (*)(pid_t)) lookup("sceKernelResumeProcess");
+    (void) g_suspend_process;
+    int result = guard();
+    say("end, result %d", result);
+    if (g_file >= 0) close(g_file);
+    return result;
+}
+#else
 int main(void) {
     g_file = open(LOG_FILE, O_WRONLY | O_CREAT | O_APPEND, 0644);
     time_t now = time(NULL);
@@ -578,3 +765,4 @@ int main(void) {
     if (g_file >= 0) close(g_file);
     return result;
 }
+#endif
